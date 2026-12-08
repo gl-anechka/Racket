@@ -320,6 +320,11 @@
 (define (random-exit place)
   (pick-random (send place get-exits)))
 
+
+; максимальное здоровье person
+(define max-health 5)
+
+
 ;;--------------------
 ;; person
 ;;
@@ -335,13 +340,64 @@
    (class mobile-thing%
       (init name)
       (init-field birthplace)
-      (field (container-part (new container%)) (health 3) (strength 1))
+      (field (container-part (new container%)) (health max-health) (strength 1))  ; появился лимит здоровья
+      (define known-spells '())  ; изученные у профессоров заклинания
       (inherit get-name set-name! get-location change-location leave-room destroy creation-site)
       (define/public (get-things) (send container-part get-things))
       (define/public (have-thing? thing) (send container-part have-thing? thing))
       (define/public (add-thing! thing) (send container-part add-thing! thing))      
       (define/public (del-thing! thing) (send container-part del-thing! thing))
       (define/public (get-health) health)
+
+      ; восстановление здоровья
+      (define/public (heal amount)
+        (when (> health 0)  ; лечим только живых персонажей
+          (cond
+            ((eq? amount 'full) (set! health max-health))
+            ((and (integer? amount) (> amount 0)) (set! health (min max-health (+ health amount))))
+          )
+        )
+        health
+      )
+
+      ; получение списка известных заклинаний
+      (define/public (get-spells) known-spells)
+
+      ; изучение заклинания у профессора
+      (define/public (learn-spell teacher spell)
+        (if (or (not (student-or-avatar? this)) ; учить заклинания могут только студенты и аватар
+                (not (is-a? teacher professor%)) ; учить можно только у профессора
+                (not (memq teacher (send this people-around))) ; профессора должны встретить
+                (not (memq spell (send teacher get-spells))) ; проверка известных профессору заклинаний
+                (memq spell known-spells) ; пытаемся выучить уже выученное заклинание
+            )
+            #f
+            (begin
+              (set! known-spells (cons spell known-spells))
+              (send this say (list "I have learned" spell))
+              #t
+            )
+        )
+      )
+
+      ; применение изученного заклинания 
+      (define/public (use-spell spell target)
+        (if (or (not (memq spell (send this get-spells))) ; персонаж не может использовать заклинание, которого не знает
+                (not (is-a? target person%)) ; использовать можно только на человека (это лечащие заклинания)
+            )
+            #f
+            (begin
+              (send this say (list spell))
+              (case spell
+                ((reparifors) (send target heal 1))
+                ((episkey) (send target heal 3)) ; добавленное заклинание средней силы 
+                ((vulnera-sanentur) (send target heal 'full))
+                (else #f)
+              )
+            )
+        )
+      )
+     
       (define/public (get-strength) strength)
       (define/public (say stuff) (send screen tell-room (get-location) (append (list "At" (send (get-location) get-name) (get-name) "says --") stuff)))
 	  (define/public (have-fit) (send this say '("Yaaaah! I am upset!")))
@@ -410,6 +466,7 @@
 	                   (begin (move-somewhere) (loop (sub1 moves)))))
 	             ;; then take stuff
 	          (when (= (random miserly) 0) (take-something))
+                  (when (student-or-avatar? this) (learn-from-nearby-professor this)) ; автоматическое изучение заклинаний у встретившихся профессоров
 	          'done-for-this-tick))
       (define/override (die perp) (begin
               (send global-clock remove-callback this 'move-and-take-stuff)
@@ -434,7 +491,8 @@
      (define/override (install) (begin (super install) (send global-clock add-callback (new callback% (name 'irritate-students) (obj this) (message (lambda () (send this irritate-students)))))))
      (define/public (irritate-students)
          (if (= (random irritability) 0)
-	     (let ((people (send this people-around)))
+	     (let ((people (filter student-or-avatar?
+                                   (send this people-around)))) ; власть старост распространяется только на студентов и игрока
 	      (if (not (null? people))
 		  (begin
 		    (send this say '("What are you doing still up?" "Everyone back to their rooms!"))
@@ -479,6 +537,27 @@
               (super die perp)))		   
      (super-new (name name) (birthplace birthplace) (activity activity) (miserly miserly))
     ))
+
+
+
+; professor
+(define professor%
+  (class autonomous-person%
+    (init name birthplace activity miserly)
+    (define professor-spells '(reparifors episkey vulnera-sanentur)) ; полный список заклинаний, которые знает профессор
+    (inherit get-health)
+
+    ; получений заклинаний профессора
+    (define/override (get-spells) professor-spells)
+    ; профессору нельзя причинить урон
+    (define/override (suffer hits perp) (get-health))
+    ; профессор не умирает от заклинания
+    (define/override (die perp) #f)
+
+    (super-new (name name) (birthplace birthplace) (activity activity) (miserly miserly))
+  )
+)
+
    
 ;;
 ;; spell
@@ -524,6 +603,40 @@
 	  (define/override (die perp) (begin (send this say (list "I am slain!")) (super die perp)))
       (super-new (name name) (birthplace birthplace))
      ))  
+
+
+
+; функция проверки на студента или аватара
+(define (student-or-avatar? person)
+  (or (is-a? person avatar%)
+      (and (is-a? person autonomous-person%)
+           (not (is-a? person professor%))
+           (not (is-a? person hall-monitor%))
+           (not (is-a? person troll%))
+      )
+  )
+)
+
+
+; вспомогательная функция автоматического изучения заклинания
+; у профессора поблизости
+(define (learn-from-nearby-professor student)
+  (let loop ((profs (filter (lambda (p) (is-a? p professor%))
+                            (send student people-around)))) ; профессора поблизости
+    (if (null? profs)
+        #f
+        (let* ((teacher (car profs)) ; берем очередного профессора
+               (new-spells (filter (lambda (spell) (not (memq spell (send student get-spells))))
+                                    (send teacher get-spells))) ; из его списка заклинаний исключаем уже известные студенту
+              )
+          (if (null? new-spells)
+              (loop (cdr profs))
+              (send student learn-spell teacher (pick-random new-spells))
+          )
+        )
+    )
+  )
+)
 
 
 ;;;========================================================================
@@ -627,9 +740,9 @@
 			  (new autonomous-person% (name name) (birthplace r) (activity (random-number 3)) (miserly (random-number 3)))))
 			'(ben-bitdiddle alyssa-hacker course-6-frosh lambda-man)))
 ;uncomment after writing professors
-;	 (profs (map (lambda (name) (let ((r (pick-random rooms)))
-;			  (new professor% (name name) (birthplace r) (activity (random-number 3)) (miserly (random-number 3)))))
-;		     '(susan-hockfield eric-grimson)))
+	 (profs (map (lambda (name) (let ((r (pick-random rooms)))
+			  (new professor% (name name) (birthplace r) (activity (random-number 3)) (miserly (random-number 3)))))
+		     '(susan-hockfield eric-grimson)))
 	 (monitors (map (lambda (name) (let ((r (pick-random rooms)))
 			  (new hall-monitor% (name name) (birthplace r) (activity (random-number 3)) (miserly (random-number 3)) (speed (random-number 3)))))
 			'(dr-evil mr-bigglesworth)))
@@ -638,7 +751,7 @@
 		      '(grendel registrar))))
 
     (append students
-;	    profs        ;uncomment after writing professor
+	    profs        ;uncomment after writing professor
 	    monitors trolls)))
 
 (define me 'will-be-set-by-setup)

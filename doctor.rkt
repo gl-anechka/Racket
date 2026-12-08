@@ -5,12 +5,164 @@
 (require racket/vector)
 (require racket/list)
 
+
+; ----- ДОП ЗАДАНИЕ -----
+; Описание: пятая стратегия генерации ответа - с помощью нейросети
+
+(require racket/string)  ; работа со строками
+(require json)  ; преобразования в json и обратно
+(require net/http-client)  ; отправка запросов по http
+(require openssl) ; защищенное соединение
+(require racket/port)  ; работа с портами ввода-вывода
+
+
+; функция преобразования списка в строку,
+; так как API принимает текст
+(define (list2str response)
+  (string-join  ; объединение строк в одну, принимает список и разделитель
+   (map (lambda (word) (format "~a" word))  ; format "~a" преобразует в строку
+                                            ; используется он, потому что на входе могут попасться числа
+    ; "~a" - на текущее место подставляется текстовое представление, которое вернется в формате "текст"
+        response)
+   " "
+   )
+)
+
+
+; функция преобразования строки в список
+; response -- строка с ответом нейросети
+(define (str2list response)
+  (map string->symbol (string-split (string-downcase response)))
+)
+; при таком обращении знаки препинания останутся как части слов
+
+
+; вспомогательная функция формирования сообщений для нейросети
+(define (make-ai-message role content)
+  (make-immutable-hash
+   (list (cons 'role role) (cons 'content content))
+  )
+)
+
+
+; начальный промт
+(define ai-prompt
+  (string-append
+   "You are a conversational program inspired by ELIZA. "
+   "Your task is to respond to the patient's messages "
+   "in the style of a supportive psychologist. "
+   "Do not pretend to be a real doctor, make diagnoses "
+   "or give medical advice. "
+   "Keep your responses simple, short and natural. "
+   "Use the conversation history to ask follow-up questions "
+   "and recall details the patient has shared earlier. "
+   "Avoid repeating questions that have already been answered. "
+   "Respond only in English."
+  )
+)
+
+
+; формирование запроса
+;  тело запроса:
+;    model: openrouter/free
+;    message: [role: user, content: <реплика пациента>]
+;    stream: false
+; возвращает немутируемую хеш-таблицу, которую затем преобразуем в JSON
+(define (make-ai-request user-response dialog-history)
+  (make-immutable-hash
+   (list
+    (cons 'model "openrouter/free")  ; выбранная модель
+    (cons 'messages  ; список всех сообщений, передаваемых нейросети
+          (append
+           (list (make-ai-message "system" ai-prompt))  ; определяет поведение модели
+           dialog-history  ; все предыдущие реплики пациента и ответы доктора, чтобы "помнить" историю и контекст
+           (list (make-ai-message "user" (list2str user-response)))  ; послденее сообщение
+          )
+     )
+    (cons 'stream #f)  ; отключение потоковой генерации ответа, сервер сначала формирует полностью ответ,
+                       ; а потом отправляет его целиком в json
+   )
+  )
+)
+
+
+; отправка запроса нейросети
+;     POST /v1/chat/completions HTTP/1.1
+;     Authorization: Bearer API_KEY
+;     Content-Type: application/json
+; возвращает тело ответа сервера в виде строки с JSON
+(define (send-ai-request api-key user-response dialog-history)
+  ; http-sendrecv возвращает три значения:
+  ; статус, список заголовков и входной порт с телом ответа
+  ; define-values связывает эти значения с отдельными именами
+  (define-values (status headers response)
+    (http-sendrecv
+     "api.zveno.ai"  ; адрес сервера
+     "/v1/chat/completions"  ; endpoint
+     #:ssl? (ssl-secure-client-context)  ; установка защищенного соединения
+     #:method "POST"  ; отправка данных на сервер
+     #:headers (list (string-append "Authorization: Bearer " api-key) "Content-Type: application/json") ; заголовок запроса
+     #:data (jsexpr->bytes (make-ai-request user-response dialog-history))  ; тело запроса
+    )
+  )
+  ; port->string из racket/port принимает входной порт, считывает его содержимое до конца и возвращает строку
+  (let ((body (port->string response)))
+    (close-input-port response) ; закрываем порт после чтения
+    (if (regexp-match? #rx#"^HTTP/[^ ]+ 200( |$)" status)  ; проверка доступности сервера
+     body ; успешный запрос - возвращаем строку с JSON
+     #f
+    )
+  )
+)
+
+
+; извлечение ответа нейросети
+; функция получает строку с JSON  возвращает непосредственно сгенерированный текст
+(define (get-ai-response body)
+  (let* ((data (string->jsexpr body))  ; string->jsexpr преобразует JSON в структуру данных scheme
+         (choices (hash-ref data 'choices))  ; список вариантов ответа нейросети
+         (choice (car choices))  ; берем первый вариант ответа
+         (message (hash-ref choice 'message))  ; хеш-таблица сообщения
+         (content (hash-ref message 'content))  ; непосредственно текст в виде строки
+        )
+    (str2list content)  ; преобразование текста в список
+  )
+)
+
+
+; добавление реплик в историю
+; мы храним ВСЕ реплики диалога
+(define (add-to-dialog-history user-response doctor-response dialog-history)
+  (append dialog-history  ; предыдущая история
+          (list (make-ai-message "user" (list2str user-response))  ; реплика пациента
+                (make-ai-message "assistant" (list2str doctor-response)))  ; ответ доктора
+  )
+)
+
+; остальные изменения добавлены в уже реализованные функции
+; функция стратегии и чеккер добавлены в самый низ
+; -----------------------
+
+
 ; основная функция, запускающая "Доктора"
 ; параметр name -- имя пациента
 (define (visit-doctor name)
   (printf "Hello, ~a!\n" name)
   (print '(what seems to be the trouble?))
   (doctor-driver-loop-v2 name #()) ; изначально история реплик пациента пустая
+)
+
+
+; основная функция, запускающая "Доктора" с нейросетью
+; параметр name -- имя пациента
+(define (visit-doctor-ai name api-key)
+  (printf "Hello, ~a!\n" name)
+  (print '(what seems to be the trouble?))
+  (doctor-driver-loop-v3 name
+                         #()  ; изначально история реплик пациента пустая
+                         (list (make-ai-message "assistant" "what seems to be the trouble?"))  ; добавление первой фразы в историю
+                         api-key
+  )
 )
 
 
@@ -30,6 +182,32 @@
           )
         )
     )
+  )
+)
+
+
+; функция, запускающая "Доктора", многопользовательская версия с нейросетью
+; одни раз при запуске доктора получаем api ключ
+; параметр stop_word -- стоп-слово, max_patient -- максимальное количество пациентов в очереди
+(define (visit-doctor-v3 stop_word max_patient)
+  (displayln "Enter API key:")
+
+  (let ((api-key (string-trim (read-line))))  ; read-line считывает строку из текущего входного порта
+                                              ; string-trim удаляет пробельные символы в начале и конце строки
+      (let loop ((count max_patient)) ; рекурсивный вызов функции с счетчиком оставшихся в очереди пациентов
+        (if (= count 0)
+            (print '(time to go home)) ; пациенты закончились
+            (let ((name (ask-patient-name))) ; узнаем имя пациента и запоминаем его
+              (if (equal? name stop_word)
+                  (print '(time to go home)) ; попали на стоп-слово
+                  (begin
+                    (visit-doctor-ai name api-key) ; вызывем старый обработчик для конкретного пользователя
+                    (loop (sub1 count)) ; идем в рекурсивный вызов
+                   )
+                )
+             )
+         )
+       )
   )
 )
 
@@ -81,6 +259,31 @@
       )
 )
 
+
+; диалог с Доктором, где нейросеть запоминает все фразы диалога
+; параметр name - имя пациента, параметр history - вектор сохраненных фраз пациента
+(define (doctor-driver-loop-v3 name history dialog-history api-key)
+    (newline)
+    (print '**) ; доктор ждёт ввода реплики пациента, приглашением к которому является **
+    (let ((user-response (read)))
+      (cond 
+	    ((equal? user-response '(goodbye)) ; реплика '(goodbye) служит для выхода из цикла
+             (printf "Goodbye, ~a!\n" name)
+             (println '(see you next week)))
+            (else
+             (let ((doctor-response (reply-v3 strategies user-response history dialog-history api-key)))  ; запоминаем ответ доктора
+               (display doctor-response)  ; печать фразы как и было
+               (doctor-driver-loop-v3 name  ; рекурсивный вызов функции
+                                      (add-to-history user-response history)  ; сохранение истории как было
+                                      (add-to-dialog-history user-response doctor-response dialog-history)  ; сохранение всей истории диалога
+                                      api-key
+               )
+             )
+            )
+       )
+      )
+)
+
 ; генерация ответной реплики по user-response -- реплике от пользователя 
 ;(define (reply user-response)
 ;      (case (random 0 2) ; с равной вероятностью выбирается один из двух способов построения ответа
@@ -113,16 +316,18 @@
 
 
 ; обертки над чеккерами для стратегий, т.к. все они имеют разную сигнатуру надо прийти к одной
-(define (always-applicable? user-response history) #t) ; для hedge и qualifier
-(define (new-history-applicable? user-response history) (history-applicable? history)) ; для стратегии с историей (history)
-(define (new-keywords-applicable? user-response history) (keywords-applicable? user-response)) ; для стратегии ответа по ключевым словам (keywords)
+(define (always-applicable? user-response history dialog-history api-key) #t) ; для hedge и qualifier
+(define (new-history-applicable? user-response history dialog-history api-key) (history-applicable? history)) ; для стратегии с историей (history)
+(define (new-keywords-applicable? user-response history dialog-history api-key) (keywords-applicable? user-response)) ; для стратегии ответа по ключевым словам (keywords)
+(define (new-ai-applicable? user-response history dialog-history api-key) (ai-applicable? api-key)) ; для стратегии с генерацией ответа нейросетью
 
 
 ; обертки над функциями для стратегий, т.к. все они имеют разную сигнатуру надо прийти к одной
-(define (func-hedge user-response history) (hedge-answer)) ; для hedge
-(define (func-qualifier user-response history) (qualifier-answer user-response)) ; для qualifier
-(define (func-history user-response history) (history-answer history)) ; для history
-(define (func-keywords user-response history) (keyword-answer user-response)) ; для keywords
+(define (func-hedge user-response history dialog-history api-key) (hedge-answer)) ; для hedge
+(define (func-qualifier user-response history dialog-history api-key) (qualifier-answer user-response)) ; для qualifier
+(define (func-history user-response history dialog-history api-key) (history-answer history)) ; для history
+(define (func-keywords user-response history dialog-history api-key) (keyword-answer user-response)) ; для keywords
+(define (func-ai user-response history dialog-history api-key) (ai-answer api-key user-response dialog-history)) ; для api
 
 
 ; создание описания одной стратегии по функции-чекеру, весу и обработчику стратегии
@@ -135,7 +340,8 @@
   (vector (make-strategy always-applicable? 1 func-hedge)
           (make-strategy always-applicable? 1 func-qualifier)
           (make-strategy new-history-applicable? 2 func-history)
-          (make-strategy new-keywords-applicable? 6 func-keywords))
+          (make-strategy new-keywords-applicable? 6 func-keywords)
+          (make-strategy new-ai-applicable? 100 func-ai))
 )
 
 
@@ -164,12 +370,27 @@
 ; новый вариант reply, где алгоритм не меняется при изменении вектора стратегий
 ; strategies -- вектор стратегий, user-response -- реплика пациента, history -- исторический вектор
 (define (reply-v2 vctr user-response history)
+  (reply-v3 vctr user-response history '() "")  ; для обратной совместимости
+)
+
+
+; новый вариант reply, после добавления нейросетевой генерации
+; strategies -- вектор стратегий, user-response -- реплика пациента, history -- исторический вектор
+(define (reply-v3 vctr user-response history dialog-history api-key)
   (let* ((applicable (vector-filter ; оставляем только применимые стратегии
                       (lambda (strategy)
-                        ((strategy-checker strategy) user-response history)) ; функция проверки - функция-чеккер из элемента вектора
+                        ((strategy-checker strategy) user-response history dialog-history api-key)) ; функция проверки - функция-чеккер из элемента вектора
                       vctr))
-         (chosen (pick-random-vector-with-weight applicable strategy-weight))) ; из отфильтрованного списка случайно выбираем стратегию
-    ((strategy-func chosen) user-response history) ; вызываем выбранную стратегию
+         (chosen (pick-random-vector-with-weight applicable strategy-weight)) ; из отфильтрованного списка случайно выбираем стратегию
+         (response ((strategy-func chosen) user-response history dialog-history api-key))) ; получаем ответ
+    (if response
+        response ; стратегия успешно сгенерировала ответ
+        (reply-v3 (vector-filter (lambda (strategy) (not (eq? strategy chosen))) applicable)
+                  user-response
+                  history
+                  dialog-history
+                  api-key) ; иначе повторяем выбор, исключив неудачную (особенность работы лимитов бесплатной модели)
+    )
   )
 )
 
@@ -491,3 +712,23 @@
 
 ; список всех ключевых слов
 (define keywords-list (hash-keys keywords-structure))
+
+
+; 5я стратегия ответа - генерация реплик с помощью нейросети
+(define (ai-answer api-key user-response dialog-history)
+  (let ((body (send-ai-request api-key user-response dialog-history)))
+    (if body
+        (get-ai-response body) ; успешный запрос
+        #f ; запрос завершился с ошибкой
+    )
+  )
+)
+
+
+; чеккер применимости 5й стратегии
+; стратегия применима, если передан непустой ключ
+(define (ai-applicable? api-key)
+  (and (string? api-key)
+       (not (string=? api-key ""))
+  )
+)
