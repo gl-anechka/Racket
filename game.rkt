@@ -519,7 +519,11 @@
       (init-field speed (hunger 3))
 	  (inherit get-name set-name! get-location change-location enter-room leave-room destroy creation-site get-things have-thing? add-thing! del-thing! get-health get-strength say have-fit people-around stuff-around peek-around take lose drop go-exit go suffer)
 	  (define/override (install) (begin (super install) (send global-clock add-callback (new callback% (name 'eat-people) (obj this) (message (lambda () (send this eat-people)))))))
-      (define/public (eat-people)
+     ; получение ответного удара от укушенного персонажа
+     (define/public (receive-counterattack victim)
+       (send this suffer (random-number 3) victim)
+     )
+     (define/public (eat-people)
         (if (= (random hunger) 0)
 	     (let ((people (send this people-around)))
 	      (if (not (null? people))
@@ -528,6 +532,7 @@
 			 (list (send this get-name) "takes a bite out of"
 			       (send victim get-name)))
 		    (send victim suffer (random-number 3) this)
+                    (send this receive-counterattack victim)  ; ответный удар
 		    'tasty)
 		  (send this emit
 		       (list (send this get-name) "'s belly rumbles"))))
@@ -614,6 +619,22 @@
            (not (is-a? person hall-monitor%))
            (not (is-a? person troll%))
       )
+  )
+)
+
+
+; можно ли атаковать цель?
+(define (attack-target? target)
+  (or (is-a? target troll%)
+      (is-a? target hall-monitor%))
+)
+
+
+; атакующее заклинание
+(define (attack caster target hits)
+  (if (attack-target? target)
+      (send target suffer hits caster)
+      #f
   )
 )
 
@@ -728,6 +749,26 @@
        (send target emit (list (send target get-name) "grows boils on their nose")))))
     (new spell% (name 'slug-spell) (origin chamber) (incant "dagnabbit ekaterin") (action (lambda (caster target)
        (send target emit (list "A slug comes out of" (send target get-name) "'s mouth.")) (new mobile-thing% (name 'slug) (origin (send target get-location))))))
+    ; слабое атакующее заклинание
+    (new spell% (name 'cruciatus) (origin chamber) (incant "Cruciatus") (action (lambda (caster target) (attack caster target 1))))
+    ; сильное атакующее заклинание
+    (new spell% (name 'patronus) (origin chamber) (incant "Expecto Patronum") (action (lambda (caster target) (attack caster target 3))))
+    ; массовое атакующее заклинание
+    (new spell% (name 'bombarda-maxima) (origin chamber) (incant "Bombarda Maxima")
+         (action (lambda (caster target)
+                   (let ((victims (filter attack-target? (find-all (send target get-location) person%))))
+                     (for-each (lambda (victim) (attack caster victim 1)) victims)))))
+    ; обезоруживающее атакующее заклинание - противник теряет все заклинания и 1 пункт здоровья
+    (new spell% (name 'expelliarmus) (origin chamber) (incant "Expelliarmus")
+         (action (lambda (caster target)
+                   (if (attack-target? target)
+                       (begin
+                         (for-each (lambda (spell) (send target drop spell)) (find-all target spell%))
+                         (attack caster target 1))
+                       #f)
+                 )
+          )
+     )
     chamber))
 
 (define (populate-spells rooms)
