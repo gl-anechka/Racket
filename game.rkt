@@ -248,6 +248,33 @@
      ))
 
 
+
+; распределяющая шляпа
+(define sorting-hat%
+  (class thing%
+    (init name origin)
+    (inherit get-location)
+
+    ; перевод на другой факультет
+    (define/public (use person new-house)
+      (if (and (student-or-avatar? person)  ; только студент или аватар может использовать шляпу
+               (eq? (send person get-location) (get-location))  ; персонаж находится рядом со шляпой
+               (memq new-house houses)  ; новый факультет должен существовать
+               (not (eq? (send person get-house) new-house)))  ; новый факультет должен отличаться от текущего
+          (begin
+            (send person set-house! new-house)
+            (send person say (list "My new house is" new-house))
+            #t
+          )
+          #f
+      )
+    )
+
+    (super-new (name name) (origin origin))
+  )
+)
+
+
 ;;--------------------
 ;; mobile-thing
 ;;
@@ -324,6 +351,28 @@
 ; максимальное здоровье person
 (define max-health 5)
 
+; список факультетов
+(define houses '(gryffindor hufflepuff ravenclaw slytherin))
+
+; правила поощрения на факультетах
+(define house-rules
+  '((gryffindor attack counterattack)
+    (hufflepuff heal)
+    (ravenclaw learn)
+    (slytherin steal disarm))
+)
+
+; количество очков за действие для заданного факультета
+(define (points-for-action house action)
+  (let ((rule (assq house house-rules)))
+    (cond
+      ((not rule) 0)  ; факультет не найден
+      ((memq action (cdr rule)) 5)  ; 5 - особо поощряемое действие
+      (else 1)
+    )
+  )
+)
+
 
 ;;--------------------
 ;; person
@@ -342,6 +391,8 @@
       (init-field birthplace)
       (field (container-part (new container%)) (health max-health) (strength 1))  ; появился лимит здоровья
       (define known-spells '())  ; изученные у профессоров заклинания
+      (define house #f)  ; факультет персонажа
+      (define points 0)  ; личные очки
       (inherit get-name set-name! get-location change-location leave-room destroy creation-site)
       (define/public (get-things) (send container-part get-things))
       (define/public (have-thing? thing) (send container-part have-thing? thing))
@@ -360,6 +411,26 @@
         health
       )
 
+      ; получение текущего факультета
+      (define/public (get-house) house)
+
+      ; получение личных очков
+      (define/public (get-points) points)
+
+      ; изменение факультета персонажа
+      (define/public (set-house! new-house)
+        (if (and (student-or-avatar? this) (memq new-house houses))  ; персонаж должен быть студентом или аватаром
+            (begin (set! house new-house) #t)
+            #f
+         )
+       )
+
+      ; начисление очков персонажу
+      (define/public (award-points action)
+        (when (student-or-avatar? this) (set! points (+ points (points-for-action house action))))
+        points
+      )
+
       ; получение списка известных заклинаний
       (define/public (get-spells) known-spells)
 
@@ -375,6 +446,7 @@
             (begin
               (set! known-spells (cons spell known-spells))
               (send this say (list "I have learned" spell))
+              (send this award-points 'learn)
               #t
             )
         )
@@ -388,14 +460,22 @@
             #f
             (begin
               (send this say (list spell))
-              (case spell
-                ((reparifors) (send target heal 1))
-                ((episkey) (send target heal 3)) ; добавленное заклинание средней силы 
-                ((vulnera-sanentur) (send target heal 'full))
-                (else #f)
+              (let* ((old-health (send target get-health))
+                     (result
+                      (case spell
+                        ((reparifors) (send target heal 1))
+                        ((episkey) (send target heal 3)) ; добавленное заклинание средней силы 
+                        ((vulnera-sanentur) (send target heal 'full))
+                        (else #f)
+                        )
+                      ))
+                ; начисление очков при восстановлении здоровья
+                (when (> (send target get-health) old-health)
+                  (send this award-points 'heal))
+                result
               )
             )
-        )
+         )
       )
      
       (define/public (get-strength) strength)
@@ -418,7 +498,16 @@
 	                        (send this say (list "I try but cannot take" (send thing get-name))) #f)
 	                       (else (let ((owner (send thing get-location)))
 		                              (begin (send this say (list "I take" (send thing get-name) "from" (send owner get-name)))
-		                                     (if (is-a? owner person%) (send owner lose thing this) (send thing change-location this))
+                                                     (if (is-a? owner person%)
+                                                         (begin
+                                                           (send owner lose thing this)
+                                                           (send this award-points 'steal)
+                                                         )
+                                                         (begin
+                                                           (send thing change-location this)
+                                                           (send this award-points 'take)
+                                                         )
+                                                     )
 		                                     thing)))))
         
       (define/public (lose thing lose-to) (begin (send this say (list "I lose" (send thing get-name)))
@@ -522,7 +611,10 @@
 	  (define/override (install) (begin (super install) (send global-clock add-callback (new callback% (name 'eat-people) (obj this) (message (lambda () (send this eat-people)))))))
      ; получение ответного удара от укушенного персонажа
      (define/public (receive-counterattack victim)
-       (send this suffer (random-number 3) victim)
+       (let ((result (send this suffer (random-number 3) victim)))
+         (send victim award-points 'counterattack)
+         result
+       )
      )
      (define/public (eat-people)
         (if (= (random hunger) 0)
@@ -671,6 +763,8 @@
           (begin
             (send this say '("Harry Potter!"))
             (send perp die this)
+            (when (eq? (send perp get-location) heaven)
+              (send this award-points 'counterattack))
             (send this get-health))
           (super suffer hits perp source)
        )
@@ -741,6 +835,62 @@
 )
 
 
+; начальное распределение студентов по факультетам
+(define (assign-houses)
+  (for-each (lambda (person) (send person set-house! (pick-random houses)))
+            (filter student-or-avatar? (all-people))
+  )
+)
+
+
+; получение всех участников соревнования факультетов
+(define (house-members) (filter student-or-avatar? (all-people)))
+
+
+; таблица личных рекордов
+(define (personal-leaderboard)
+  (sort (house-members) 
+        (lambda (p1 p2) (> (send p1 get-points) (send p2 get-points)))
+  )
+)
+
+
+; очки факультета
+(define (house-points house)
+  (let ((members (filter (lambda (person) (eq? (send person get-house) house))
+                         (house-members))))
+    (foldl (lambda (person total) (+ total (send person get-points)))
+           0
+           members)
+  )
+)
+
+
+; таблица результатов факультетов
+(define (house-leaderboard)
+  (sort (map (lambda (house) (list house (house-points house)))
+             houses)
+        (lambda (h1 h2) (> (cadr h1) (cadr h2)))
+  )
+)
+
+
+; вывод таблицы рекордов
+(define (show-leaderboard)
+  (send screen tell-world '("--- Personal leaderboard ---"))
+  (for-each (lambda (person)
+              (send screen tell-world
+                    (list (send person get-name)
+                          (send person get-house)
+                          (send person get-points))))
+            (personal-leaderboard))
+
+  (send screen tell-world '("--- House leaderboard ---"))
+  (for-each (lambda (house) (send screen tell-world house))
+            (house-leaderboard))
+)
+
+
 ; можно ли атаковать цель?
 (define (attack-target? target)
   (or (is-a? target troll%)
@@ -750,8 +900,15 @@
 
 ; атакующее заклинание
 (define (attack caster target hits spell)
-  (if (attack-target? target)
-      (send target suffer hits caster spell)
+  (if (and (attack-target? target)
+           (not (eq? (send target get-location) heaven)))
+      (let* ((old-health (send target get-health))
+             (result (send target suffer hits caster spell)))
+        ; начисление очков при нанесении урона
+        (when (< (send target get-health) old-health)
+          (send caster award-points 'attack))
+        result
+      )
       #f
   )
 )
@@ -811,7 +968,9 @@
         (bexley (new place% (name 'bexley)))
         (baker (new place% (name 'baker)))
         (legal-seafood (new place% (name 'legal-seafood)))
-        (graduation-stage (new place% (name 'graduation-stage))))
+        (graduation-stage (new place% (name 'graduation-stage)))
+        (headmasters-office (new place% (name 'headmasters-office)))
+       )
     (begin
     ; Connect up places
     (can-go-both-ways lobby-10 'up 'down 10-250)
@@ -834,6 +993,7 @@
     (can-go-both-ways eecs-hq 'up 'down 6001-lab)
     (can-go-both-ways legal-seafood 'east 'west great-court)
     (can-go-both-ways great-court 'up 'down graduation-stage)
+    (can-go-both-ways eecs-hq 'east 'west headmasters-office)
     
     ; Create some things
     (new thing% (name 'blackboard) (origin 10-250))
@@ -845,12 +1005,13 @@
     (new mobile-thing% (name 'sicp) (origin stata-center))
     (new mobile-thing% (name 'engineering-book) (origin barker-library))
     (new mobile-thing% (name 'diploma) (origin graduation-stage))
+    (new sorting-hat% (name 'sorting-hat) (origin headmasters-office))
     
     (list 10-250 lobby-10 grendels-den barker-library lobby-7
           eecs-hq eecs-ug-office edgerton-hall 34-301 6001-lab
           building-13 great-court stata-center
           student-center bexley baker legal-seafood
-          graduation-stage))))
+          graduation-stage headmasters-office))))
 
 (define heaven (new place% (name 'heaven))) ; special place for dead persons
 
@@ -880,14 +1041,18 @@
     (new spell% (name 'expelliarmus) (origin chamber) (incant "Expelliarmus")
          (action (lambda (caster target)
                    (if (attack-target? target)
-                       (begin
-                         (for-each (lambda (spell) (send target drop spell)) (find-all target spell%))
-                         (attack caster target 1 'expelliarmus))
-                       #f)
-                 )
+                       (let ((spells (find-all target spell%)))
+                         (when (not (null? spells))
+                           (for-each (lambda (spell) (send target drop spell)) spells)
+                           (send caster award-points 'disarm))
+                         (attack caster target 1 'expelliarmus)
+                         )
+                       #f
+                    )
+                   )
           )
      )
-    chamber))
+     chamber))
 
 (define (populate-spells rooms)
   (for-each (lambda (room)
@@ -940,6 +1105,7 @@
     (set! me (let ((r (pick-random rooms))) (new avatar% (name name) (birthplace r))))
     (send screen set-me! me)
     (set! all-rooms (cons heaven rooms))
+    (assign-houses) ; рандомное распределение по факультетам
     'ready))
 
 ;; Some useful example expressions...
