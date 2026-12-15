@@ -533,7 +533,9 @@
 			 (list (send this get-name) "takes a bite out of"
 			       (send victim get-name)))
 		    (send victim suffer (random-number 3) this)
-                    (send this receive-counterattack victim)  ; ответный удар
+                    (when (not (eq? (send this get-location) heaven)) ; ответный удар только по живому троллю
+                      (send this receive-counterattack victim)
+                    )
 		    'tasty)
 		  (send this emit
 		       (list (send this get-name) "'s belly rumbles"))))
@@ -581,6 +583,27 @@
     (define/override (suffer hits perp (source #f)) (get-health))
     ; профессор не умирает от заклинания
     (define/override (die perp) #f)
+
+    (super-new (name name) (birthplace birthplace) (activity activity) (miserly miserly))
+  )
+)
+
+
+; мальчик, который выжил
+(define chosen-one%
+  (class autonomous-person%
+    (init name birthplace activity miserly)
+
+    ; при смертельном уроне уничтожается атакующий, здоровье Гарри остается прежним
+    (define/override (suffer hits perp (source #f))
+      (if (<= (- (send this get-health) hits) 0)
+          (begin
+            (send this say '("Harry Potter!"))
+            (send perp die this)
+            (send this get-health))
+          (super suffer hits perp source)
+       )
+     )
 
     (super-new (name name) (birthplace birthplace) (activity activity) (miserly miserly))
   )
@@ -834,7 +857,7 @@
     (populate-spells rooms)
     (populate-players rooms)
     ;uncomment after writing chosen one
-;    (let ((r (pick-random rooms))) (new chosen-one% (name 'hairy-cdr) (birthplace r) (location r) (activity (random-number 3)) (miserly (random-number 3))))
+    (let ((r (pick-random rooms))) (new chosen-one% (name 'hairy-cdr) (birthplace r) (activity (random-number 3)) (miserly (random-number 3))))
     (set! me (let ((r (pick-random rooms))) (new avatar% (name name) (birthplace r))))
     (send screen set-me! me)
     (set! all-rooms (cons heaven rooms))
