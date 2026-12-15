@@ -570,6 +570,77 @@
 
 
 
+; эльф
+(define university-elf%
+  (class autonomous-person%
+    (init name birthplace activity miserly)
+    (init-field fidelity)
+
+    (define/override (install)
+      (begin
+        (super install)
+        (send global-clock add-callback (new callback%
+                                             (name 'expel-troll)
+                                             (obj this)
+                                             (message (lambda () (send this expel-troll))))
+        )
+      )
+    )
+
+    (define/override (die perp)
+      (begin
+        (send global-clock remove-callback this 'expel-troll)
+        (super die perp)
+      )
+    )
+
+    ; эльф перемещается с помощью магии
+    (define/override (move-somewhere)
+      (send this apparition))
+
+    ; перемещение эльфа в случайную локацию
+    (define/public (apparition)
+      (let ((rooms (filter (lambda (room)
+                             (and (not (eq? room heaven))
+                                  (not (eq? room (send this get-location)))))
+                           all-rooms)))
+        (when (not (null? rooms))
+          (let ((destination (pick-random rooms)))
+            (send this leave-room)
+            (send this say (list "Apparition!"))
+            (send this change-location destination)
+            (send this enter-room)
+          )
+        )
+      )
+    )
+
+    ; изгнание случайного тролля в соседнюю локацию
+    (define/public (expel-troll)
+      (when (= (random fidelity) 0)  ; вероятность изгнания
+        (let ((trolls (filter (lambda (p) (is-a? p troll%)) (send this people-around))))  ; список троллей в текущей комнате
+          (when (not (null? trolls))
+            (let ((troll (pick-random trolls))  ; случайный тролль
+                  (exits (filter (lambda (exit)  ; список выходов из комнаты
+                                   (not (eq? (send exit get-to)
+                                             (send this get-location))))
+                                 (send (send this get-location) get-exits))))
+              (when (not (null? exits))
+                (send this say (list "I expel" (send troll get-name)))
+                (send troll go-exit (pick-random exits))  ; тролля в случайный выход
+               )
+             )
+           )
+         )
+      )
+    )
+
+    (super-new (name name) (birthplace birthplace) (activity activity) (miserly miserly))
+  )
+)
+
+
+
 ; professor
 (define professor%
   (class autonomous-person%
@@ -664,6 +735,7 @@
            (not (is-a? person professor%))
            (not (is-a? person hall-monitor%))
            (not (is-a? person troll%))
+           (not (is-a? person university-elf%))
       )
   )
 )
@@ -838,12 +910,19 @@
 		      '(grendel registrar)))
          (dementors (map (lambda (name) (let ((r (pick-random rooms)))
                                           (new dementor% (name name) (birthplace r) (activity (random-number 3)) (miserly (random-number 3)) (speed (random-number 3)))))
-                         '(dementor-1 dementor-2))))
+                         '(dementor-1 dementor-2)))
+         ; эльфы в игровом мире
+         (elves (map (lambda (name) (let ((r (pick-random rooms)))
+                                      (new university-elf% (name name) (birthplace r) (activity (random-number 3)) (miserly (random-number 3)) (fidelity (random-number 3)))))
+                     '(dobby kreacher)))
+         )
 
     (append students
 	    profs        ;uncomment after writing professor
-	    monitors trolls
-            dementors)))
+	    monitors
+            trolls
+            dementors
+            elves)))
 
 (define me 'will-be-set-by-setup)
 (define all-rooms 'will-be-set-by-setup)
