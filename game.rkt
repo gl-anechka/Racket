@@ -434,7 +434,8 @@
 	                     (let ((exit (send (get-location) exit-towards direction)))
 	                           (if (and exit (is-a? exit exit%)) (send this go-exit exit) (begin (send screen tell-room (get-location) (list "No exit in" direction "direction"))
 		                      #f))))
-      (define/public (suffer hits perp) (send this say (list "Ouch!" hits "hits is more than I want!")) (begin (set! health (- health hits)) (when (<= health 0) (send this die perp)) health))
+      ; добавили источник урона, для обработки дементора
+      (define/public (suffer hits perp (source #f)) (send this say (list "Ouch!" hits "hits is more than I want!")) (begin (set! health (- health hits)) (when (<= health 0) (send this die perp)) health))
         
       (define/public (die perp)         ; depends on global variable heaven -- special place for dead person
 	                     (begin (for-each (lambda (item) (send this lose item (get-location))) (send this get-things))
@@ -544,6 +545,28 @@
     ))
 
 
+; дементор
+(define dementor% 
+   (class troll%
+      (init name birthplace activity miserly speed)
+
+     ; дементору нельзя дать сдачи
+     (define/override (receive-counterattack victim) #f)
+
+     ; получает урон только от заклинания патронуса
+     (define/override (suffer hits perp (source #f))
+       (if (eq? source 'patronus)
+           (super suffer hits perp source)
+           (send this get-health)
+        )
+     )
+     
+     		   
+     (super-new (name name) (birthplace birthplace) (activity activity) (miserly miserly) (speed speed))
+   )
+)
+
+
 
 ; professor
 (define professor%
@@ -555,7 +578,7 @@
     ; получений заклинаний профессора
     (define/override (get-spells) professor-spells)
     ; профессору нельзя причинить урон
-    (define/override (suffer hits perp) (get-health))
+    (define/override (suffer hits perp (source #f)) (get-health))
     ; профессор не умирает от заклинания
     (define/override (die perp) #f)
 
@@ -631,9 +654,9 @@
 
 
 ; атакующее заклинание
-(define (attack caster target hits)
+(define (attack caster target hits spell)
   (if (attack-target? target)
-      (send target suffer hits caster)
+      (send target suffer hits caster spell)
       #f
   )
 )
@@ -750,21 +773,21 @@
     (new spell% (name 'slug-spell) (origin chamber) (incant "dagnabbit ekaterin") (action (lambda (caster target)
        (send target emit (list "A slug comes out of" (send target get-name) "'s mouth.")) (new mobile-thing% (name 'slug) (origin (send target get-location))))))
     ; слабое атакующее заклинание
-    (new spell% (name 'cruciatus) (origin chamber) (incant "Cruciatus") (action (lambda (caster target) (attack caster target 1))))
+    (new spell% (name 'cruciatus) (origin chamber) (incant "Cruciatus") (action (lambda (caster target) (attack caster target 1 'cruciatus))))
     ; сильное атакующее заклинание
-    (new spell% (name 'patronus) (origin chamber) (incant "Expecto Patronum") (action (lambda (caster target) (attack caster target 3))))
+    (new spell% (name 'patronus) (origin chamber) (incant "Expecto Patronum") (action (lambda (caster target) (attack caster target 3 'patronus))))
     ; массовое атакующее заклинание
     (new spell% (name 'bombarda-maxima) (origin chamber) (incant "Bombarda Maxima")
          (action (lambda (caster target)
                    (let ((victims (filter attack-target? (find-all (send target get-location) person%))))
-                     (for-each (lambda (victim) (attack caster victim 1)) victims)))))
+                     (for-each (lambda (victim) (attack caster victim 1 'bombarda-maxima)) victims)))))
     ; обезоруживающее атакующее заклинание - противник теряет все заклинания и 1 пункт здоровья
     (new spell% (name 'expelliarmus) (origin chamber) (incant "Expelliarmus")
          (action (lambda (caster target)
                    (if (attack-target? target)
                        (begin
                          (for-each (lambda (spell) (send target drop spell)) (find-all target spell%))
-                         (attack caster target 1))
+                         (attack caster target 1 'expelliarmus))
                        #f)
                  )
           )
@@ -789,11 +812,15 @@
 			'(dr-evil mr-bigglesworth)))
 	 (trolls (map (lambda (name) (let ((r (pick-random rooms)))
 			  (new troll% (name name) (birthplace r) (activity (random-number 3)) (miserly (random-number 3)) (speed (random-number 3)))))
-		      '(grendel registrar))))
+		      '(grendel registrar)))
+         (dementors (map (lambda (name) (let ((r (pick-random rooms)))
+                                          (new dementor% (name name) (birthplace r) (activity (random-number 3)) (miserly (random-number 3)) (speed (random-number 3)))))
+                         '(dementor-1 dementor-2))))
 
     (append students
 	    profs        ;uncomment after writing professor
-	    monitors trolls)))
+	    monitors trolls
+            dementors)))
 
 (define me 'will-be-set-by-setup)
 (define all-rooms 'will-be-set-by-setup)
